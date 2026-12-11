@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Squishy</title>
+<meta name="claude:search" content="Un jeu de squishy avec plein de boules de gelée toutes douces que l’on écrase avec le doigt ou la souris. Elle se déforme, reprend sa forme en rebondissant et fait une petite grimace. Un compteur compte les écrasements et on peut en ajouter et changer leurs couleurs. Style jouet kawaii pastel.">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#ffe3ee;--ink:#6b2748;--soft:#fff7fa;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#2b1633;--ink:#ffd6ea;--soft:#40224b}}
+:root[data-theme="dark"]{--bg:#2b1633;--ink:#ffd6ea;--soft:#40224b}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:"Baloo 2",ui-rounded,"Nunito",system-ui,sans-serif;display:flex;flex-direction:column;user-select:none;-webkit-user-select:none;overflow:hidden}
+header{display:flex;justify-content:space-between;align-items:baseline;padding:14px 20px 0}
+h1{margin:0;font-size:2rem;font-weight:800}
+#score{font-size:1.2rem;font-weight:600}
+#stage{flex:1;position:relative;min-height:0}
+canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:pointer}
+#hint{position:absolute;left:0;right:0;bottom:12px;text-align:center;font-size:1.1rem;transition:opacity .6s;pointer-events:none}
+footer{display:flex;justify-content:center;gap:14px;padding:10px 0 18px}
+footer button{font:inherit;font-weight:600;font-size:1rem;color:var(--ink);background:var(--soft);border:3px solid var(--ink);border-radius:999px;padding:6px 18px;cursor:pointer}
+footer button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
+</style>
+</head>
+<body>
+<header><h1>Squishy</h1><div id="score">Écrasé 0 fois</div></header>
+<div id="stage"><canvas id="c"></canvas><div id="hint">Écrase les squishys !</div></div>
+<footer><button id="more">Plus de squishys</button><button id="mix">Autres couleurs</button></footer>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+const N=28,hues=[340,190,50,275,140,10,220,95];
+let W,H,R,A0,blobs=[],count=0,t=0,audio=null;
+const ptrs=new Map(),hint=document.getElementById('hint'),score=document.getElementById('score');
+
+function mk(){return{hue:hues[Math.floor(Math.random()*hues.length)]+Math.random()*16-8,s:0,sq:false,ph:Math.random()*9,pts:[],cx:0,cy:0};}
+function layout(){
+  const d=devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;
+  cv.width=W*d;cv.height=H*d;ctx.setTransform(d,0,0,d,0,0);
+  const n=blobs.length,cols=Math.max(1,Math.round(Math.sqrt(n*W/H))),rows=Math.ceil(n/cols);
+  const cw=W/cols,ch=H/rows;R=Math.min(cw,ch)*0.36;A0=Math.PI*R*R;
+  blobs.forEach((b,i)=>{
+    const r=Math.floor(i/cols),c=i%cols,inRow=Math.min(cols,n-r*cols);
+    b.cx=(W-inRow*cw)/2+c*cw+cw/2;b.cy=r*ch+ch/2-R*0.05;
+    b.pts=[];for(let k=0;k<N;k++){const a=k/N*Math.PI*2;b.pts.push({x:b.cx+Math.cos(a)*R,y:b.cy+Math.sin(a)*R,vx:0,vy:0,a});}
+  });
+}
+function area(p){let a=0;for(let i=0;i<N;i++){const u=p[i],v=p[(i+1)%N];a+=u.x*v.y-v.x*u.y;}return Math.abs(a)/2;}
+
+function blip(){
+  if(!audio)return;
+  try{const o=audio.createOscillator(),g=audio.createGain(),n=audio.currentTime;
+    o.type='sine';o.frequency.setValueAtTime(380+Math.random()*260,n);
+    o.frequency.exponentialRampToValueAtTime(140,n+0.18);
+    g.gain.setValueAtTime(0.08,n);g.gain.exponentialRampToValueAtTime(0.001,n+0.2);
+    o.connect(g).connect(audio.destination);o.start(n);o.stop(n+0.22);}catch(e){}
+}
+
+function step(b){
+  const pts=b.pts,deficit=(A0-area(pts))/A0,reach=R*0.5;let maxDef=0;
+  for(let i=0;i<N;i++){
+    const p=pts[i],a=pts[(i+N-1)%N],q=pts[(i+1)%N];
+    const rx=b.cx+Math.cos(p.a)*R,ry=b.cy+Math.sin(p.a)*R;
+    let fx=(rx-p.x)*0.05+((a.x+q.x)/2-p.x)*0.14,fy=(ry-p.y)*0.05+((a.y+q.y)/2-p.y)*0.14;
+    const nx=p.x-b.cx,ny=p.y-b.cy,nl=Math.hypot(nx,ny)||1;
+    fx+=nx/nl*deficit*R*0.22;fy+=ny/nl*deficit*R*0.22;
+    p.vx=(p.vx+fx)*0.86;p.vy=(p.vy+fy)*0.86;p.x+=p.vx;p.y+=p.vy;
+    for(const q2 of ptrs.values()){
+      const dx=p.x-q2.x,dy=p.y-q2.y,d=Math.max(Math.hypot(dx,dy),1);
+      if(d<reach){const ux=d<2?Math.cos(p.a):dx/d,uy=d<2?Math.sin(p.a):dy/d;
+        p.x+=ux*(reach-d)*0.6;p.y+=uy*(reach-d)*0.6;}
+    }
+    maxDef=Math.max(maxDef,Math.hypot(p.x-rx,p.y-ry)/R);
+  }
+  b.s+=(Math.min(1,maxDef/0.45)-b.s)*0.25;
+  if(b.s>0.4&&!b.sq){b.sq=true;count++;score.textContent='Écrasé '+count+' fois';blip();hint.style.opacity=0;}
+  if(b.s<0.15)b.sq=false;
+}
+
+function draw(b){
+  const pts=b.pts,s=b.s,hue=b.hue,col=(sat,l)=>`hsl(${hue} ${sat}% ${l}%)`;
+  let mx=0,my=0;for(const p of pts){mx+=p.x;my+=p.y;}mx/=N;my/=N;
+  ctx.fillStyle='rgba(0,0,0,.12)';ctx.beginPath();
+  ctx.ellipse(b.cx,b.cy+R*1.08,R*(0.9+s*0.25),R*0.14,0,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();
+  const m=(p,q)=>[(p.x+q.x)/2,(p.y+q.y)/2];
+  const st=m(pts[N-1],pts[0]);ctx.moveTo(st[0],st[1]);
+  for(let i=0;i<N;i++){const e=m(pts[i],pts[(i+1)%N]);ctx.quadraticCurveTo(pts[i].x,pts[i].y,e[0],e[1]);}
+  ctx.closePath();
+  const g=ctx.createRadialGradient(mx-R*.3,my-R*.4,R*.1,mx,my,R*1.15);
+  g.addColorStop(0,col(95,86));g.addColorStop(.55,col(85,72));g.addColorStop(1,col(70,58));
+  ctx.fillStyle=g;ctx.fill();ctx.lineWidth=Math.max(2,R*.04);ctx.strokeStyle=col(65,48);ctx.stroke();
+  ctx.save();ctx.translate(mx-R*.38,my-R*.45);ctx.rotate(-0.6);
+  ctx.fillStyle='rgba(255,255,255,.55)';ctx.beginPath();ctx.ellipse(0,0,R*.2*(1-s*.4),R*.1,0,0,Math.PI*2);ctx.fill();ctx.restore();
+  const ex=R*.3,ey=my-R*.02,ink='#4a1d36';
+  ctx.strokeStyle=ink;ctx.fillStyle=ink;ctx.lineCap='round';ctx.lineWidth=R*.05;
+  if(s>0.25){
+    for(const sd of[-1,1]){ctx.beginPath();ctx.moveTo(mx+sd*ex-sd*R*.07,ey-R*.07);ctx.lineTo(mx+sd*ex+sd*R*.05,ey);ctx.lineTo(mx+sd*ex-sd*R*.07,ey+R*.07);ctx.stroke();}
+    ctx.beginPath();ctx.ellipse(mx,my+R*.25,R*.11,R*.08+s*R*.08,0,0,Math.PI*2);ctx.fill();
+  }else{
+    const bl=Math.sin(t*1.7+b.ph*7)>0.985?0.2:1;
+    for(const sd of[-1,1]){ctx.beginPath();ctx.ellipse(mx+sd*ex,ey,R*.06,R*.08*bl,0,0,Math.PI*2);ctx.fill();}
+    ctx.beginPath();ctx.arc(mx,my+R*.14,R*.1,0.15*Math.PI,0.85*Math.PI);ctx.stroke();
+  }
+  ctx.fillStyle='rgba(255,90,140,.35)';
+  for(const sd of[-1,1]){ctx.beginPath();ctx.ellipse(mx+sd*R*.5,my+R*.16,R*.1,R*.065,0,0,Math.PI*2);ctx.fill();}
+}
+function loop(){t+=0.02;ctx.clearRect(0,0,W,H);for(const b of blobs){step(b);draw(b);}requestAnimationFrame(loop);}
+
+function pos(e){const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};}
+cv.addEventListener('pointerdown',e=>{
+  if(!audio){try{audio=new (window.AudioContext||window.webkitAudioContext)();}catch(_){}}
+  cv.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,pos(e));
+});
+cv.addEventListener('pointermove',e=>{if(ptrs.has(e.pointerId))ptrs.set(e.pointerId,pos(e));});
+for(const ev of['pointerup','pointercancel'])cv.addEventListener(ev,e=>ptrs.delete(e.pointerId));
+
+document.getElementById('more').onclick=()=>{if(blobs.length<20){for(let i=0;i<3;i++)blobs.push(mk());layout();}};
+document.getElementById('mix').onclick=()=>blobs.forEach(b=>b.hue=hues[Math.floor(Math.random()*hues.length)]+Math.random()*16-8);
+addEventListener('resize',layout);
+for(let i=0;i<9;i++)blobs.push(mk());
+layout();loop();
+</script>
+</body>
+</html>
